@@ -1,0 +1,109 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "tui-v*"
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "GitHub Release tag to build and upload v2-tui assets for (e.g. tui-v0.0.1)"
+        required: true
+        default: "tui-v0.0.1"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_RELEASE_STRIP: symbols
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu
+      - name: Install zig and cargo-zigbuild
+        run: |
+          curl -fsSL -o /tmp/zig.tar.xz https://ziglang.org/download/0.15.2/zig-x86_64-linux-0.15.2.tar.xz
+          sudo tar -C /usr/local -xJf /tmp/zig.tar.xz
+          echo "/usr/local/zig-x86_64-linux-0.15.2" >> "$GITHUB_PATH"
+          mkdir -p "$HOME/.cargo/bin"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          curl -fsSL https://github.com/rust-cross/cargo-zigbuild/releases/download/v0.25.0/cargo-zigbuild-x86_64-unknown-linux-musl.tar.xz \
+            | tar -xJ -C "$HOME/.cargo/bin" --strip-components=1 cargo-zigbuild-x86_64-unknown-linux-musl/cargo-zigbuild
+      - name: Test and build Linux gnu targets (glibc <= 2.34)
+        working-directory: client/tui
+        run: |
+          cargo test
+          cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.34
+          cargo zigbuild --release --target aarch64-unknown-linux-gnu.2.34
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp target/x86_64-unknown-linux-gnu/release/v2-tui "$GITHUB_WORKSPACE/dist/v2-tui-linux-amd64"
+          cp target/aarch64-unknown-linux-gnu/release/v2-tui "$GITHUB_WORKSPACE/dist/v2-tui-linux-arm64"
+          chmod +x "$GITHUB_WORKSPACE/dist/v2-tui-linux-amd64" "$GITHUB_WORKSPACE/dist/v2-tui-linux-arm64"
+          sh "$GITHUB_WORKSPACE/.github/scripts/check-glibc-max.sh" "$GITHUB_WORKSPACE/dist/v2-tui-linux-amd64" 2.34
+          sh "$GITHUB_WORKSPACE/.github/scripts/check-glibc-max.sh" "$GITHUB_WORKSPACE/dist/v2-tui-linux-arm64" 2.34
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux
+          path: dist/v2-tui-linux-*
+
+  darwin:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Build Apple Silicon and Intel
+        working-directory: client/tui
+        run: |
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp target/aarch64-apple-darwin/release/v2-tui "$GITHUB_WORKSPACE/dist/v2-tui-darwin-arm64"
+          cp target/x86_64-apple-darwin/release/v2-tui "$GITHUB_WORKSPACE/dist/v2-tui-darwin-amd64"
+          chmod +x "$GITHUB_WORKSPACE/dist/v2-tui-darwin-arm64" "$GITHUB_WORKSPACE/dist/v2-tui-darwin-amd64"
+          file "$GITHUB_WORKSPACE/dist/v2-tui-darwin-arm64" "$GITHUB_WORKSPACE/dist/v2-tui-darwin-amd64"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-darwin
+          path: dist/v2-tui-darwin-*
+
+  publish:
+    needs: [linux, darwin]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          cd dist
+          chmod +x v2-tui-*
+          sha256sum \
+            v2-tui-darwin-amd64 \
+            v2-tui-darwin-arm64 \
+            v2-tui-linux-amd64 \
+            v2-tui-linux-arm64 \
+            > SHA256SUMS
+          cat SHA256SUMS
+          TITLE="v2-tui ${TAG}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" v2-tui-* SHA256SUMS --clobber
+          else
+            gh release create "$TAG" v2-tui-* SHA256SUMS \
+              --title "$TITLE" \
+              --generate-notes
+          fi

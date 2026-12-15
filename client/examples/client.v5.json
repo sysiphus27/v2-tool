@@ -1,0 +1,59 @@
+{
+  "log": {
+    "error": {
+      "type": "Console",
+      "level": "Info"
+    }
+  },
+  "inbounds": [
+    {
+      "tag": "socks-in",
+      "listen": "127.0.0.1",
+      "port": 1080,
+      "protocol": "socks",
+      "settings": {
+        "address": "127.0.0.1",
+        "udp_enabled": true
+      },
+      "sniffing": {
+        "enabled": true,
+        "destOverride": ["http", "tls", "quic"]
+      }
+    },
+    {
+      "tag": "http-in",
+      "listen": "127.0.0.1",
+      "port": 8080,
+      "protocol": "http",
+      "settings": {}
+    }
+  ],
+  "outbounds": [
+    {
+      "tag": "proxy",
+      "protocol": "vless",
+      "settings": {
+        "address": "YOUR_IP_OR_DOMAIN",
+        "port": 443,
+        "uuid": "00000000-0000-4000-8000-000000000000"
+      },
+      "streamSettings": {
+        "transport": "tcp",
+        "security": "tls",
+        "securitySettings": {
+          "server_name": "YOUR_IP_OR_DOMAIN"
+        }
+      }
+    },
+    {
+      "tag": "direct",
+      "protocol": "freedom",
+      "settings": {}
+    },
+    {
+      "tag": "block",
+      "protocol": "blackhole",
+      "settings": {}
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+[package]
+name = "v2-tui"
+version = "0.0.1"
+edition = "2021"
+rust-version = "1.85"
+description = "Terminal UI to write v2-core client.v5.json, compile Shadowrocket rules, Start v2ray via sudo, and show TUN rates + logs"
+publish = false
+
+[[bin]]
+name = "v2-tui"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+crossterm = "0.28"
+hex = "0.4"
+libc = "0.2"
+ratatui = "0.29"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "time"] }
+ureq = "2.12"
+zeroize = { version = "1", features = ["std"] }

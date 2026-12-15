@@ -1,0 +1,100 @@
+{
+  "log": {
+    "error": {
+      "type": "Console",
+      "level": "Info"
+    }
+  },
+  "inbounds": [
+    {
+      "tag": "socks-in",
+      "listen": "127.0.0.1",
+      "port": 1080,
+      "protocol": "socks",
+      "settings": {
+        "address": "127.0.0.1",
+        "udp_enabled": true
+      },
+      "sniffing": {
+        "enabled": true,
+        "destOverride": ["http", "tls", "quic"]
+      }
+    }
+  ],
+  "outbounds": [
+    {
+      "tag": "proxy",
+      "protocol": "vless",
+      "settings": {
+        "address": "203.0.113.10",
+        "port": 443,
+        "uuid": "00000000-0000-4000-8000-000000000000"
+      },
+      "streamSettings": {
+        "transport": "tcp",
+        "security": "tls",
+        "securitySettings": {
+          "server_name": "your.domain.com"
+        }
+      }
+    },
+    {
+      "tag": "direct",
+      "protocol": "freedom",
+      "settings": {}
+    },
+    {
+      "tag": "block",
+      "protocol": "blackhole",
+      "settings": {}
+    }
+  ],
+  "services": {
+    "tun": {
+      "name": "v2tun0",
+      "mtu": 1500,
+      "tag": "tun-in",
+      "ips": [
+        { "ip_addr": "100.100.100.101", "prefix": 30 }
+      ],
+      "routes": [
+        { "ip_addr": "0.0.0.0", "prefix": 1 },
+        { "ip_addr": "128.0.0.0", "prefix": 2 },
+        { "ip_addr": "192.0.0.0", "prefix": 5 },
+        { "ip_addr": "200.0.0.0", "prefix": 7 },
+        { "ip_addr": "202.0.0.0", "prefix": 8 },
+        { "ip_addr": "203.0.0.0", "prefix": 18 },
+        { "ip_addr": "203.0.64.0", "prefix": 19 },
+        { "ip_addr": "203.0.96.0", "prefix": 20 },
+        { "ip_addr": "203.0.112.0", "prefix": 24 },
+        { "ip_addr": "203.0.113.0", "prefix": 29 },
+        { "ip_addr": "203.0.113.8", "prefix": 31 },
+        { "ip_addr": "203.0.113.11", "prefix": 32 },
+        { "ip_addr": "203.0.113.12", "prefix": 30 },
+        { "ip_addr": "203.0.113.16", "prefix": 28 },
+        { "ip_addr": "203.0.113.32", "prefix": 27 },
+        { "ip_addr": "203.0.113.64", "prefix": 26 },
+        { "ip_addr": "203.0.113.128", "prefix": 25 },
+        { "ip_addr": "203.0.114.0", "prefix": 23 },
+        { "ip_addr": "203.0.116.0", "prefix": 22 },
+        { "ip_addr": "203.0.120.0", "prefix": 21 },
+        { "ip_addr": "203.0.128.0", "prefix": 17 },
+        { "ip_addr": "203.1.0.0", "prefix": 16 },
+        { "ip_addr": "203.2.0.0", "prefix": 15 },
+        { "ip_addr": "203.4.0.0", "prefix": 14 },
+        { "ip_addr": "203.8.0.0", "prefix": 13 },
+        { "ip_addr": "203.16.0.0", "prefix": 12 },
+        { "ip_addr": "203.32.0.0", "prefix": 11 },
+        { "ip_addr": "203.64.0.0", "prefix": 10 },
+        { "ip_addr": "203.128.0.0", "prefix": 9 },
+        { "ip_addr": "204.0.0.0", "prefix": 6 },
+        { "ip_addr": "208.0.0.0", "prefix": 4 },
+        { "ip_addr": "224.0.0.0", "prefix": 3 }
+      ],
+      "sniffing_settings": {
+        "enabled": true,
+        "destination_override": ["http", "tls", "quic"]
+      }
+    }
+  }
+}
