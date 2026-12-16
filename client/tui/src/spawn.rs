@@ -81,8 +81,6 @@ pub fn format_argv(argv: &[String]) -> String {
 /// and build `v2ray run -c ...` argv. Does not exec `v2ray`.
 pub fn prepare_start(home: &Path, form: &FormState) -> Result<PreparedStart> {
     let v2ray = abs_path(&v2ray_bin_path(home, form));
-    let geoip = form.geoip_path.trim();
-    let geoip_opt = if geoip.is_empty() { None } else { Some(geoip) };
 
     let (route_path, ruleset_warning, compiled) = match form.route_mode {
         RouteMode::Off => (None, false, None),
@@ -98,7 +96,8 @@ pub fn prepare_start(home: &Path, form: &FormState) -> Result<PreparedStart> {
             let body = std::fs::read_to_string(&path)
                 .with_context(|| format!("read local route {}", path.display()))?;
             let warn = fetch_route::ruleset_heavy(&body);
-            let cr = route_compiler::compile_shadowrocket(&body, geoip_opt);
+            let geoip_resolved = fetch_route::resolve_geoip_path(home, &form.geoip_path);
+            let cr = route_compiler::compile_shadowrocket(&body, geoip_resolved.as_deref());
             (Some(path), warn, Some(cr))
         }
         RouteMode::Url => {
@@ -113,7 +112,14 @@ pub fn prepare_start(home: &Path, form: &FormState) -> Result<PreparedStart> {
             let path = abs_path(&path);
             let body = std::fs::read_to_string(&path)
                 .with_context(|| format!("read downloaded route {}", path.display()))?;
-            let cr = route_compiler::compile_shadowrocket(&body, geoip_opt);
+            if form.geoip_path.trim().is_empty()
+                && !fetch_route::default_geoip_dat(home).is_file()
+                && route_compiler::has_geoip_rules(&body)
+            {
+                let _ = fetch_route::ensure_default_geoip_dat(home);
+            }
+            let geoip_resolved = fetch_route::resolve_geoip_path(home, &form.geoip_path);
+            let cr = route_compiler::compile_shadowrocket(&body, geoip_resolved.as_deref());
             (Some(path), ruleset_warning, Some(cr))
         }
     };

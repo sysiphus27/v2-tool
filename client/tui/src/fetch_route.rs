@@ -18,6 +18,15 @@ const MAX_REDIRECTS: u32 = 5;
 /// Hard cap on a downloaded (or installed) rules file.
 pub const MAX_ROUTE_BYTES: u64 = 8 * 1024 * 1024;
 
+/// Hard cap on an auto-downloaded `geoip.dat` database.
+pub const MAX_GEOIP_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Upstream HTTPS mirrors for V2Ray `geoip.dat` (jsDelivr CDN first, GitHub release fallback).
+pub const DEFAULT_GEOIP_URLS: &[&str] = &[
+    "https://cdn.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release/geoip.dat",
+    "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat",
+];
+
 /// Shown in Config/Run status when >= 80% of actionable rules are `RULE-SET`.
 pub const RULESET_UNUSABLE: &str = "这份规则 v2ray 用不了";
 
@@ -32,6 +41,56 @@ pub fn default_route_conf(home: &Path) -> PathBuf {
     home.join(".v2").join("route.conf")
 }
 
+pub fn default_geoip_dat(home: &Path) -> PathBuf {
+    home.join(".v2").join("geoip.dat")
+}
+
+/// Resolve `geoip.dat` path: explicit user path if non-empty, else `home/.v2/geoip.dat` if present on disk.
+pub fn resolve_geoip_path(home: &Path, custom: &str) -> Option<String> {
+    let trimmed = custom.trim();
+    if !trimmed.is_empty() {
+        return Some(trimmed.to_string());
+    }
+    let candidate = default_geoip_dat(home);
+    if candidate.is_file() {
+        Some(candidate.to_string_lossy().into_owned())
+    } else {
+        None
+    }
+}
+
+/// Best-effort download of `geoip.dat` into `home/.v2/geoip.dat` (0600) when not already present.
+pub fn ensure_default_geoip_dat(home: &Path) -> Result<PathBuf> {
+    let dest = default_geoip_dat(home);
+    if dest.is_file() {
+        return Ok(dest);
+    }
+    let mut last_err = None;
+    for &url in DEFAULT_GEOIP_URLS {
+        match download_https_with_cap(url, MAX_GEOIP_BYTES) {
+            Ok(bytes) if !bytes.is_empty() => {
+                let v2_dir = home.join(".v2");
+                ensure_dir(&v2_dir, 0o700)?;
+                let tmp = v2_dir.join(format!(".geoip.dat.{}.tmp", std::process::id()));
+                let _cleanup = TmpCleanup(&tmp);
+                fs::write(&tmp, &bytes).with_context(|| format!("write {}", tmp.display()))?;
+                set_mode(&tmp, 0o600)?;
+                fs::rename(&tmp, &dest)
+                    .with_context(|| format!("rename {} -> {}", tmp.display(), dest.display()))?;
+                set_mode(&dest, 0o600)?;
+                return Ok(dest);
+            }
+            Ok(_) => {
+                last_err = Some(anyhow::anyhow!("downloaded empty geoip.dat from {url}"));
+            }
+            Err(e) => {
+                last_err = Some(e);
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("failed to download geoip.dat")))
+}
+
 /// Fetch `url` (HTTPS only) and atomically install as `home/.v2/route.conf` (0600).
 pub fn fetch_to_home(home: &Path, url: &str) -> Result<FetchResult> {
     let bytes = download_https(url)?;
@@ -40,6 +99,10 @@ pub fn fetch_to_home(home: &Path, url: &str) -> Result<FetchResult> {
 
 /// Download the URL body. Rejects `http://` and non-HTTPS schemes. Does not write any dest file.
 pub fn download_https(url: &str) -> Result<Vec<u8>> {
+    download_https_with_cap(url, MAX_ROUTE_BYTES)
+}
+
+fn download_https_with_cap(url: &str, max_bytes: u64) -> Result<Vec<u8>> {
     let url = url.trim();
     require_https(url)?;
 
@@ -65,12 +128,12 @@ pub fn download_https(url: &str) -> Result<Vec<u8>> {
         .header("Content-Length")
         .and_then(|s| s.parse::<u64>().ok())
     {
-        if len > MAX_ROUTE_BYTES {
-            bail!("route file exceeds {MAX_ROUTE_BYTES} bytes");
+        if len > max_bytes {
+            bail!("route file exceeds {max_bytes} bytes");
         }
     }
 
-    read_capped(resp.into_reader(), MAX_ROUTE_BYTES).with_context(|| format!("read {url}"))
+    read_capped(resp.into_reader(), max_bytes).with_context(|| format!("read {url}"))
 }
 
 fn require_https(url: &str) -> Result<()> {

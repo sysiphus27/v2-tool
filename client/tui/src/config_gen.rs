@@ -1055,8 +1055,7 @@ pub async fn save_to(form: &FormState, home: &Path) -> Result<PathBuf> {
 }
 
 fn compile_existing_route_for_save(form: &FormState, home: &Path) -> Option<CompiledRoute> {
-    let geoip = form.geoip_path.trim();
-    let geoip_opt = if geoip.is_empty() { None } else { Some(geoip) };
+    let geoip_resolved = crate::fetch_route::resolve_geoip_path(home, &form.geoip_path);
     let path = match form.route_mode {
         RouteMode::Off => return None,
         RouteMode::Local => {
@@ -1069,7 +1068,10 @@ fn compile_existing_route_for_save(form: &FormState, home: &Path) -> Option<Comp
         RouteMode::Url => crate::fetch_route::default_route_conf(home),
     };
     let body = std::fs::read_to_string(&path).ok()?;
-    Some(route_compiler::compile_shadowrocket(&body, geoip_opt))
+    Some(route_compiler::compile_shadowrocket(
+        &body,
+        geoip_resolved.as_deref(),
+    ))
 }
 
 fn build_tui_json(form: &FormState) -> TuiJson {
@@ -1381,6 +1383,27 @@ mod tests {
         f_quic.transport = Transport::Quic;
         let j_quic = to_v5_json(&f_quic, None).unwrap();
         run_v2ray_test("vless-quic-tls", &j_quic);
+
+        // 7. Full sr_cnip.conf bypass-tun with `::ffff:0:0/96`, `::ffff:0:0:0/96`, `64:ff9b::/96`
+        // (tested with `tun_name` empty so `v2ray test -c` validates router CIDRs without touching any OS TUN interface)
+        let real_sr_cnip = "\
+[General]
+bypass-system = true
+skip-proxy = 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, fe80::/10, fc00::/7, localhost, *.local
+bypass-tun = 10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,169.254.0.0/16,172.16.0.0/12,192.0.0.0/24,192.0.2.0/24,192.88.99.0/24,192.168.0.0/16,198.18.0.0/15,198.51.100.0/24,203.0.113.0/24,233.252.0.0/24,224.0.0.0/4,255.255.255.255/32,::1/128,::ffff:0:0/96,::ffff:0:0:0/96,64:ff9b::/96,64:ff9b:1::/48,100::/64,2001::/32,2001:20::/28,2001:db8::/32,2002::/16,3fff::/20,5f00::/16,fc00::/7,fe80::/10,ff00::/8
+[Rule]
+DOMAIN-SUFFIX,google.com,PROXY
+IP-CIDR,91.108.56.0/22,PROXY
+GEOIP,CN,DIRECT
+FINAL,proxy
+";
+        let compiled_real = route_compiler::compile_shadowrocket(real_sr_cnip, None);
+        let mut f_no_tun = FormState::default();
+        f_no_tun.tun_name.clear();
+        let j_real = to_v5_json(&f_no_tun, Some(&compiled_real)).unwrap();
+        assert!(j_real.contains("\"::ffff:0:0\""));
+        assert!(!j_real.contains("\"::ffff:0.0.0.0\""));
+        run_v2ray_test("real-sr-cnip-no-tun", &j_real);
     }
 
     #[tokio::test]

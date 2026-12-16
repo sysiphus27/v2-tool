@@ -246,6 +246,13 @@ pub fn plan_launch(
 
 /// Compile route, write `client.v5.json`, refuse Start without `services.tun`, wrap with sudo.
 pub fn prepare_launch(home: &Path, form: &config_gen::FormState) -> Result<LaunchPlan> {
+    let v2ray = spawn::abs_path(&spawn::v2ray_bin_path(home, form));
+    if !v2ray.is_file() {
+        bail!(
+            "v2ray binary not found at {} (wait for download or press Update v2ray)",
+            v2ray.display()
+        );
+    }
     let prepared = spawn::prepare_start(home, form)?;
     plan_launch(home, &prepared, probe_privilege())
 }

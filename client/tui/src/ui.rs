@@ -246,7 +246,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new() -> Self {
+    pub fn new_default() -> Self {
         let mut app = Self {
             tab: Tab::Config,
             form: FormState::default(),
@@ -264,6 +264,12 @@ impl App {
             started_at: None,
             saw_success: false,
         };
+        app.sync_cursor();
+        app
+    }
+
+    pub fn new() -> Self {
+        let mut app = Self::new_default();
         if let Ok(home) = crate::config_gen::home_dir() {
             if !home.as_os_str().is_empty() {
                 match crate::config_gen::load_from_home(&home) {
@@ -1399,7 +1405,7 @@ mod tests {
 
     #[test]
     fn space_and_enter_cycle_protocol_and_transport() {
-        let mut app = App::new();
+        let mut app = App::new_default();
         app.focus = Focus::Protocol;
         assert_eq!(app.form.protocol, Protocol::Vless);
         handle_key(&mut app, key(KeyCode::Char(' ')));
@@ -1432,7 +1438,7 @@ mod tests {
 
     #[test]
     fn spawned_transitions_starting_to_connected_and_renders_run_tab() {
-        let mut app = App::new();
+        let mut app = App::new_default();
         note_spawned(&mut app, 42, false, 0);
         assert_eq!(app.run_phase.label(), "STARTING");
         append_logs(&mut app, ["V2Ray 5.57.2 (v2-core Pure Rust) started".into()]);
@@ -1456,7 +1462,7 @@ mod tests {
 
     #[test]
     fn password_modal_esc_cancels_enter_submits_ctrl_c_force_quits() {
-        let mut app = App::new();
+        let mut app = App::new_default();
         app.begin_password_prompt(0);
         assert!(matches!(
             handle_key(&mut app, key(KeyCode::Esc)),

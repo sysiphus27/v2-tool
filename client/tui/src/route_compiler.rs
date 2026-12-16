@@ -189,7 +189,7 @@ pub fn compile_shadowrocket(body: &str, geoip_path: Option<&str>) -> CompiledRou
         }
         for &(ip, prefix) in &exclude_v6 {
             cidrs.push(CidrEntry {
-                ip_addr: ip.to_string(),
+                ip_addr: format_ipv6_cidr_addr(ip),
                 prefix,
             });
         }
@@ -363,8 +363,12 @@ fn parse_skip_proxy_list(
             v4.push(c4);
             continue;
         }
-        if let Ok(c6) = parse_ipv6_cidr(item) {
-            v6.push(c6);
+        if let Ok((ip6, prefix)) = parse_ipv6_cidr(item) {
+            if let (Some(ip4), true) = (ip6.to_ipv4_mapped(), prefix > 96) {
+                v4.push((ip4, prefix - 96));
+            } else {
+                v6.push((ip6, prefix));
+            }
             continue;
         }
         if let Some(c4) = parse_ipv4_wildcard(item) {
@@ -403,8 +407,12 @@ fn parse_cidr_list(
         }
         if let Ok(c4) = parse_ipv4_cidr(item) {
             v4.push(c4);
-        } else if let Ok(c6) = parse_ipv6_cidr(item) {
-            v6.push(c6);
+        } else if let Ok((ip6, prefix)) = parse_ipv6_cidr(item) {
+            if let (Some(ip4), true) = (ip6.to_ipv4_mapped(), prefix > 96) {
+                v4.push((ip4, prefix - 96));
+            } else {
+                v6.push((ip6, prefix));
+            }
         } else if let Some(c4) = parse_ipv4_wildcard(item) {
             v4.push(c4);
         }
@@ -426,6 +434,55 @@ fn parse_ipv4_wildcard(s: &str) -> Option<(Ipv4Addr, u8)> {
     }
 }
 
+fn format_ipv6_cidr_addr(ip: Ipv6Addr) -> String {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        let [a, b, c, d] = v4.octets();
+        let hi = u16::from_be_bytes([a, b]);
+        let lo = u16::from_be_bytes([c, d]);
+        format!("::ffff:{hi:x}:{lo:x}")
+    } else {
+        ip.to_string()
+    }
+}
+
+/// True when `body` contains at least one active `GEOIP,<CC>,<POLICY>` rule line.
+pub fn has_geoip_rules(body: &str) -> bool {
+    let mut section = Section::None;
+    for raw in body.lines() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with('#')
+            || trimmed.starts_with(';')
+            || trimmed.starts_with("//")
+        {
+            continue;
+        }
+        let line = strip_inline_hash(trimmed);
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            let name = line[1..line.len() - 1].trim().to_ascii_lowercase();
+            section = match name.as_str() {
+                "general" => Section::General,
+                "rule" => Section::Rule,
+                _ => Section::Other,
+            };
+            continue;
+        }
+        if matches!(section, Section::Rule | Section::None) {
+            let mut parts = line.split(',').map(str::trim);
+            if let (Some(kind), Some(cc), Some(pol)) = (parts.next(), parts.next(), parts.next()) {
+                if kind.eq_ignore_ascii_case("GEOIP") && !cc.is_empty() && map_policy(pol).is_some()
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 fn parse_ip_cidr_entry(s: &str) -> Option<CidrEntry> {
     if let Ok((ip, prefix)) = parse_ipv4_cidr(s) {
         return Some(CidrEntry {
@@ -434,8 +491,14 @@ fn parse_ip_cidr_entry(s: &str) -> Option<CidrEntry> {
         });
     }
     if let Ok((ip, prefix)) = parse_ipv6_cidr(s) {
+        if let (Some(v4), true) = (ip.to_ipv4_mapped(), prefix > 96) {
+            return Some(CidrEntry {
+                ip_addr: v4.to_string(),
+                prefix: prefix - 96,
+            });
+        }
         return Some(CidrEntry {
-            ip_addr: ip.to_string(),
+            ip_addr: format_ipv6_cidr_addr(ip),
             prefix,
         });
     }
@@ -1010,5 +1073,39 @@ FINAL,REJECT
         let out = subtract_ipv6(&base, &excl);
         assert!(!out.is_empty());
         assert!(!out.iter().any(|&(ip, p)| ip == Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0) && p == 7));
+    }
+
+    #[test]
+    fn ipv4_mapped_ipv6_cidrs_supported_in_bypass_tun_and_rules() {
+        let conf = "\
+[General]
+bypass-tun = 10.0.0.0/8, ::1/128, ::ffff:0:0/96, ::ffff:0:0:0/96, ::ffff:192.168.1.0/120
+[Rule]
+IP-CIDR6,::ffff:1.2.3.0/120,PROXY
+IP-CIDR6,::ffff:0:0/96,DIRECT
+FINAL,PROXY
+";
+        let c = compile_shadowrocket(conf, None);
+        assert!(c.tun_exclude_v4_cidrs().contains(&(Ipv4Addr::new(10, 0, 0, 0), 8)));
+        assert!(c.tun_exclude_v4_cidrs().contains(&(Ipv4Addr::new(192, 168, 1, 0), 24)));
+        assert!(c
+            .tun_exclude_v6_cidrs()
+            .contains(&(Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0, 0), 96)));
+
+        let r0_cidrs = c.rules[0]["geoip"][0]["cidr"].as_array().unwrap();
+        assert!(r0_cidrs.contains(&json!({"ip_addr": "192.168.1.0", "prefix": 24})));
+        assert!(r0_cidrs.contains(&json!({"ip_addr": "::ffff:0:0", "prefix": 96})));
+        assert!(!r0_cidrs.iter().any(|v| v["ip_addr"] == "::ffff:0.0.0.0"));
+
+        assert_eq!(
+            c.rules[1]["geoip"][0]["cidr"][0],
+            json!({"ip_addr": "1.2.3.0", "prefix": 24})
+        );
+        assert_eq!(
+            c.rules[2]["geoip"][0]["cidr"][0],
+            json!({"ip_addr": "::ffff:0:0", "prefix": 96})
+        );
+        assert!(!has_geoip_rules(conf));
+        assert!(has_geoip_rules(SR_CNIP_FIXTURE));
     }
 }

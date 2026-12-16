@@ -354,6 +354,10 @@ async fn begin_start(rt: &mut Runtime, app: &mut App) {
         app.set_status("already running; Stop first", true);
         return;
     }
+    if rt.fetch_job.is_some() {
+        ui::note_downloading(app);
+        return;
+    }
     if rt.busy() || app.password_prompt.is_some() {
         ui::note_starting(app);
         return;
