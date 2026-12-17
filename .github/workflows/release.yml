@@ -54,22 +54,43 @@ jobs:
           path: dist/v2-tui-linux-*
 
   darwin:
-    runs-on: macos-15-intel
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Install zig, cargo-zigbuild, and rcodesign
+        run: |
+          curl -fsSL -o /tmp/zig.tar.xz https://ziglang.org/download/0.15.2/zig-x86_64-linux-0.15.2.tar.xz
+          sudo tar -C /usr/local -xJf /tmp/zig.tar.xz
+          echo "/usr/local/zig-x86_64-linux-0.15.2" >> "$GITHUB_PATH"
+          mkdir -p "$HOME/.cargo/bin"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          curl -fsSL https://github.com/rust-cross/cargo-zigbuild/releases/download/v0.25.0/cargo-zigbuild-x86_64-unknown-linux-musl.tar.xz \
+            | tar -xJ -C "$HOME/.cargo/bin" --strip-components=1 cargo-zigbuild-x86_64-unknown-linux-musl/cargo-zigbuild
+          curl -fsSL "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz" \
+            | tar -xz -C "$HOME/.cargo/bin" --strip-components=1 apple-codesign-0.29.0-x86_64-unknown-linux-musl/rcodesign
+          export PATH="/usr/local/zig-x86_64-linux-0.15.2:$HOME/.cargo/bin:$PATH"
+          zig version
+          cargo-zigbuild --version
+          rcodesign --version
       - name: Build Apple Silicon and Intel
         working-directory: client/tui
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
         run: |
-          cargo build --release --target aarch64-apple-darwin
-          cargo build --release --target x86_64-apple-darwin
+          cargo zigbuild --release --target aarch64-apple-darwin
+          cargo zigbuild --release --target x86_64-apple-darwin
           mkdir -p "$GITHUB_WORKSPACE/dist"
           cp target/aarch64-apple-darwin/release/v2-tui "$GITHUB_WORKSPACE/dist/v2-tui-darwin-arm64"
           cp target/x86_64-apple-darwin/release/v2-tui "$GITHUB_WORKSPACE/dist/v2-tui-darwin-amd64"
+          rcodesign sign "$GITHUB_WORKSPACE/dist/v2-tui-darwin-arm64"
+          rcodesign sign "$GITHUB_WORKSPACE/dist/v2-tui-darwin-amd64"
           chmod +x "$GITHUB_WORKSPACE/dist/v2-tui-darwin-arm64" "$GITHUB_WORKSPACE/dist/v2-tui-darwin-amd64"
           file "$GITHUB_WORKSPACE/dist/v2-tui-darwin-arm64" "$GITHUB_WORKSPACE/dist/v2-tui-darwin-amd64"
+          file "$GITHUB_WORKSPACE/dist/v2-tui-darwin-arm64" | grep -q "Mach-O 64-bit"
+          file "$GITHUB_WORKSPACE/dist/v2-tui-darwin-amd64" | grep -q "Mach-O 64-bit"
       - uses: actions/upload-artifact@v4
         with:
           name: dist-darwin
