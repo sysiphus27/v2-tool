@@ -79,6 +79,7 @@ jobs:
         working-directory: client/tui
         env:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
+          RUSTFLAGS: "-C link-arg=-Wl,-headerpad_max_install_names"
         run: |
           cargo zigbuild --release --target aarch64-apple-darwin
           cargo zigbuild --release --target x86_64-apple-darwin
