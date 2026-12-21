@@ -1026,13 +1026,22 @@ pub fn save_to_sync(
     let cfg_dest = crate::spawn::client_config_path(home);
     write_atomic_0600_sync(&cfg_dest, v5_json.as_bytes())?;
 
+    let tui_dest = save_tui_json_sync(form, home)?;
+    let _ = tui_dest;
+
+    Ok((cfg_dest, v5_json))
+}
+
+/// Persist `~/.v2/tui.json` (0600) without requiring `server`/`auth` validation for `client.v5.json`.
+pub fn save_tui_json_sync(form: &FormState, home: &Path) -> Result<PathBuf> {
+    let v2_dir = home.join(".v2");
+    ensure_dir_sync(&v2_dir, 0o700)?;
     let tui_body = build_tui_json(form);
     let mut tui_bytes = serde_json::to_vec_pretty(&tui_body).context("serialize tui.json")?;
     tui_bytes.push(b'\n');
     let tui_dest = v2_dir.join("tui.json");
     write_atomic_0600_sync(&tui_dest, &tui_bytes)?;
-
-    Ok((cfg_dest, v5_json))
+    Ok(tui_dest)
 }
 
 /// Create `~/.v2` (0700 if missing) and atomically write `client.v5.json` + `tui.json` (0600).

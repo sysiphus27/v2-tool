@@ -101,23 +101,32 @@ pub fn prepare_start(home: &Path, form: &FormState) -> Result<PreparedStart> {
             (Some(path), warn, Some(cr))
         }
         RouteMode::Url => {
-            let url = form.route_url.trim();
-            if url.is_empty() {
-                bail!("route URL is empty");
-            }
-            let FetchResult {
-                path,
-                ruleset_warning,
-            } = fetch_route::fetch_to_home(home, url)?;
-            let path = abs_path(&path);
-            let body = std::fs::read_to_string(&path)
-                .with_context(|| format!("read downloaded route {}", path.display()))?;
-            if form.geoip_path.trim().is_empty()
-                && !fetch_route::default_geoip_dat(home).is_file()
-                && route_compiler::has_geoip_rules(&body)
-            {
-                let _ = fetch_route::ensure_default_geoip_dat(home);
-            }
+            let (path, body, ruleset_warning) = if fetch_route::has_cached_route(home) {
+                let path = abs_path(&fetch_route::default_route_conf(home));
+                let body = std::fs::read_to_string(&path)
+                    .with_context(|| format!("read cached route {}", path.display()))?;
+                let warn = fetch_route::ruleset_heavy(&body);
+                (path, body, warn)
+            } else {
+                let url = form.route_url.trim();
+                if url.is_empty() {
+                    bail!("route URL is empty");
+                }
+                let FetchResult {
+                    path,
+                    ruleset_warning,
+                } = fetch_route::fetch_to_home(home, url)?;
+                let path = abs_path(&path);
+                let body = std::fs::read_to_string(&path)
+                    .with_context(|| format!("read downloaded route {}", path.display()))?;
+                if form.geoip_path.trim().is_empty()
+                    && !fetch_route::default_geoip_dat(home).is_file()
+                    && route_compiler::has_geoip_rules(&body)
+                {
+                    let _ = fetch_route::ensure_default_geoip_dat(home);
+                }
+                (path, body, ruleset_warning)
+            };
             let geoip_resolved = fetch_route::resolve_geoip_path(home, &form.geoip_path);
             let cr = route_compiler::compile_shadowrocket(&body, geoip_resolved.as_deref());
             (Some(path), ruleset_warning, Some(cr))
@@ -222,6 +231,47 @@ mod tests {
         form.route_local_path = home.join("no-such.conf").to_string_lossy().into_owned();
         let err = prepare_start(&home, &form).unwrap_err();
         assert!(err.to_string().contains("not found"), "{err}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn prepare_start_url_uses_cached_route_without_downloading() {
+        let home = temp_home("url-cached");
+        fetch_route::install_bytes(&home, SR_CNIP_FIXTURE.as_bytes()).unwrap();
+
+        let mut form = FormState::default();
+        form.route_mode = RouteMode::Url;
+        // Unreachable URL: proves prepare_start does not trigger any network request when cached.
+        form.route_url = "https://127.0.0.1:1/sr_cnip.conf".into();
+
+        let prepared = prepare_start(&home, &form).unwrap();
+        assert!(!prepared.ruleset_warning);
+        assert_eq!(prepared.geoip_skipped, 1);
+        assert_eq!(
+            prepared.route_path.as_deref(),
+            Some(fetch_route::default_route_conf(&home).as_path())
+        );
+        let v: Value = serde_json::from_str(&prepared.v5_json).unwrap();
+        assert_eq!(v["router"]["domainStrategy"], "IpIfNonMatch");
+        assert!(!v["router"]["rule"].as_array().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn prepare_start_url_without_cache_attempts_fetch_and_validates_url() {
+        let home = temp_home("url-nocache");
+        let mut form = FormState::default();
+        form.route_mode = RouteMode::Url;
+        form.route_url = String::new();
+        let err = prepare_start(&home, &form).unwrap_err();
+        assert!(err.to_string().contains("empty"), "{err}");
+
+        form.route_url = "http://example.com/sr_cnip.conf".into();
+        let err2 = prepare_start(&home, &form).unwrap_err();
+        assert!(
+            err2.to_string().to_ascii_lowercase().contains("https"),
+            "{err2}"
+        );
         let _ = std::fs::remove_dir_all(&home);
     }
 }

@@ -37,8 +37,26 @@ pub struct FetchResult {
     pub ruleset_warning: bool,
 }
 
+/// Result of an explicit route download action from the TUI `[下载路由]` button.
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct RouteDownloadOutcome {
+    pub path: PathBuf,
+    pub bytes: usize,
+    pub ruleset_warning: bool,
+    pub geoip_downloaded: bool,
+    pub geoip_err: Option<String>,
+}
+
 pub fn default_route_conf(home: &Path) -> PathBuf {
     home.join(".v2").join("route.conf")
+}
+
+/// True when `home/.v2/route.conf` already exists as a non-empty regular file.
+pub fn has_cached_route(home: &Path) -> bool {
+    fs::metadata(default_route_conf(home))
+        .map(|m| m.is_file() && m.len() > 0)
+        .unwrap_or(false)
 }
 
 pub fn default_geoip_dat(home: &Path) -> PathBuf {
@@ -94,7 +112,47 @@ pub fn ensure_default_geoip_dat(home: &Path) -> Result<PathBuf> {
 /// Fetch `url` (HTTPS only) and atomically install as `home/.v2/route.conf` (0600).
 pub fn fetch_to_home(home: &Path, url: &str) -> Result<FetchResult> {
     let bytes = download_https(url)?;
+    if bytes.is_empty() {
+        bail!("downloaded empty route file: {}", url.trim());
+    }
     install_bytes(home, &bytes)
+}
+
+/// Explicitly download `url` into `home/.v2/route.conf` (overwriting any previous cached file),
+/// and if `custom_geoip_path` is empty, `~/.v2/geoip.dat` is missing, and the downloaded rules
+/// reference `GEOIP,`, also download `~/.v2/geoip.dat` while the user's proxy is active.
+pub fn fetch_route_and_geoip(
+    home: &Path,
+    url: &str,
+    custom_geoip_path: &str,
+) -> Result<RouteDownloadOutcome> {
+    let bytes = download_https(url)?;
+    if bytes.is_empty() {
+        bail!("downloaded empty route file: {}", url.trim());
+    }
+    let byte_len = bytes.len();
+    let res = install_bytes(home, &bytes)?;
+    let text = String::from_utf8_lossy(&bytes);
+
+    let mut geoip_downloaded = false;
+    let mut geoip_err = None;
+    if custom_geoip_path.trim().is_empty()
+        && !default_geoip_dat(home).is_file()
+        && crate::route_compiler::has_geoip_rules(&text)
+    {
+        match ensure_default_geoip_dat(home) {
+            Ok(_) => geoip_downloaded = true,
+            Err(e) => geoip_err = Some(e.to_string()),
+        }
+    }
+
+    Ok(RouteDownloadOutcome {
+        path: res.path,
+        bytes: byte_len,
+        ruleset_warning: res.ruleset_warning,
+        geoip_downloaded,
+        geoip_err,
+    })
 }
 
 /// Download the URL body. Rejects `http://` and non-HTTPS schemes. Does not write any dest file.
@@ -451,5 +509,22 @@ mod tests {
     fn comments_and_blank_ignored() {
         assert!(!ruleset_heavy("\n# comment\n\n  \nDOMAIN-SUFFIX,a.com,PROXY\n"));
         assert!(!ruleset_heavy("# hi\n\n[Rule]\n// still comment\n"));
+    }
+
+    #[test]
+    fn has_cached_route_requires_non_empty_file() {
+        let home = temp_home("cached-check");
+        assert!(!has_cached_route(&home));
+
+        fs::create_dir_all(home.join(".v2")).unwrap();
+        fs::write(default_route_conf(&home), b"").unwrap();
+        assert!(
+            !has_cached_route(&home),
+            "empty route.conf must not count as cached"
+        );
+
+        install_bytes(&home, SR_CNIP_FIXTURE.as_bytes()).unwrap();
+        assert!(has_cached_route(&home));
+        let _ = fs::remove_dir_all(&home);
     }
 }
